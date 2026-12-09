@@ -1,0 +1,108 @@
+# Copyright The OpenTelemetry Authors
+# SPDX-License-Identifier: Apache-2.0
+
+# Standalone Locust load-generator for students.
+#
+# Запускается в отдельном compose-проекте и подключается к сети уже
+# запущенного демо-стенда, поэтому его можно стартовать и останавливать
+# независимо:
+#
+#   docker compose --env-file .env --env-file .env.override \
+#     -p opentelemetry-demo-loadgen -f compose.loadgen.yaml up -d
+#
+# Веб-интерфейс Locust: http://localhost:8089/
+#
+# Все переменные берятся из файла .env, но здесь они выписаны явно
+# с комментариями, чтобы было видно, за что каждая отвечает.
+
+networks:
+  default:
+    # Подключаемся к сети основного демо-стека (создана в compose.yaml),
+    # чтобы locust видел frontend-proxy, otel-collector и flagd по именам.
+    name: opentelemetry-demo
+    driver: bridge
+
+services:
+  load-generator:
+    image: ${IMAGE_NAME}:${DEMO_VERSION}-load-generator
+    container_name: load-generator
+    build:
+      context: ./
+      dockerfile: ${LOAD_GENERATOR_DOCKERFILE}
+      cache_from:
+        - ${IMAGE_NAME}:${IMAGE_VERSION}-load-generator
+    deploy:
+      resources:
+        limits:
+          # Browser-пользователи (Playwright/Chromium) едят много памяти.
+          memory: 1500M
+    restart: unless-stopped
+    ports:
+      # Пробрасываем веб-интерфейс Locust наружу.
+      # Формат "хост:контейнер"; порт берется из LOCUST_WEB_PORT в .env.
+      - "${LOCUST_WEB_PORT}:${LOCUST_WEB_PORT}"
+    environment:
+      # Значения ниже взяты из .env (и .env.override, если бы там были
+      # раскомментированы переменные) и выписаны явно — чтобы студент видел
+      # конкретные значения, а не только имена переменных.
+
+      # --- Locust ---
+      # Порт, на котором Locust поднимает свой веб-интерфейс внутри контейнера.
+      - LOCUST_WEB_PORT=8089
+      # На какой адрес хоста поднимается веб-интерфейс (0.0.0.0 = все интерфейсы).
+      # В .env здесь стоит LOCUST_WEB_HOST=load-generator — это имя контейнера,
+      # под которым frontend-proxy проксирует /loadgen/ внутрь сети демо-стенда.
+      - LOCUST_WEB_HOST=0.0.0.0
+      # Количество виртуальных пользователей, генерирующих нагрузку.
+      - LOCUST_USERS=5
+      # Адрес, под который бьют запросы — frontend-proxy демо-стенда
+      # (в .env: http://${FRONTEND_PROXY_ADDR}, где FRONTEND_PROXY_ADDR=frontend-proxy:8080).
+      - LOCUST_HOST=http://frontend-proxy:8080
+      # false = Locust не работает в headless-режиме (в контейнере UI все равно
+      # недоступен графически, но процесс рассчитан на запуск с UI).
+      - LOCUST_HEADLESS=false
+      # true = сразу запустить тесты при старте, без нажатия "Start" в UI.
+      - LOCUST_AUTOSTART=true
+      # Относительный вес HTTP-пользователей против browser-пользователей
+      # (см. locustfile.py: WebsiteUser vs WebsiteBrowserUser): 9 к 1.
+      - LOCUST_HTTP_USER_WEIGHT=9
+      - LOCUST_BROWSER_USER_WEIGHT=1
+      # Включает browser-пользователей с реальным headless Chromium.
+      - LOCUST_BROWSER_TRAFFIC_ENABLED=true
+
+      # --- OpenTelemetry ---
+      # Куда экспортировать трейсы/метрики/логи — gRPC-порт otel-collector
+      # (в .env: http://${OTEL_COLLECTOR_HOST}:${OTEL_COLLECTOR_PORT_GRPC}).
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317
+      # Предпочтительная temporal-агрегация метрик: cumulative вместо delta
+      # (так ожидает большинство бэкендов, включая OTLP-экспортер демо).
+      - OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=cumulative
+      # Агрегация гистограмм по умолчанию: явные корзины (explicit bucket)
+      # вместо экспоненциальных — под требования бэкенда демо-стенда.
+      - OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION=explicit_bucket_histogram
+      # Атрибуты ресурса: namespace/версия сервиса (из .env) + критичность.
+      # В .env: service.namespace=opentelemetry-demo,service.version=${IMAGE_VERSION}.
+      - OTEL_RESOURCE_ATTRIBUTES=service.namespace=opentelemetry-demo,service.version=3.1.0,service.criticality=low
+      # Имя сервиса в телеметрии.
+      - OTEL_SERVICE_NAME=load-generator
+      # Включить внутренние метрики самого OTel SDK.
+      - OTEL_PYTHON_SDK_INTERNAL_METRICS_ENABLED=true
+      # Чисто-Python реализация protobuf (обход проблем gevent/C-расширений).
+      - PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python
+
+      # --- Feature flags (flagd) ---
+      # Хост и порты flagd: locustfile читает флаги (например, flood-нагрузку)
+      # по протоколу OFREP.
+      - FLAGD_HOST=flagd
+      # Порт Sync-protocol API flagd (gRPC-подобный, для чтения флагов).
+      - FLAGD_PORT=8013
+      # Порт OFREP (Open Feature Remote Evaluation Protocol) — стриминг
+      # обновления флагов; именно его использует locustfile.
+      - FLAGD_OFREP_PORT=8016
+    healthcheck:
+      # Проверяем, что веб-интерфейс Locust принимает соединения.
+      test: ["CMD", "python3", "-c", "import socket; s=socket.create_connection(('localhost',${LOCUST_WEB_PORT}),2); s.close()"]
+      start_period: 30s
+      interval: 5s
+      timeout: 5s
+      retries: 20
