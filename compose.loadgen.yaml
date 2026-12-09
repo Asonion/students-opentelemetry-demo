@@ -7,18 +7,29 @@
 # запущенного демо-стенда, поэтому его можно стартовать и останавливать
 # независимо:
 #
-#   docker compose --env-file .env --env-file .env.override \
-#     -p opentelemetry-demo-loadgen -f compose.loadgen.yaml up -d
+# sudo docker compose -f compose.loadgen.yaml up -d 
+# Для удобства, чтобы не копаться в .env файле, loadgen использует переменные внутри compose файла.
 #
 # Веб-интерфейс Locust: http://localhost:8089/
 #
 # Все переменные берятся из файла .env, но здесь они выписаны явно
 # с комментариями, чтобы было видно, за что каждая отвечает.
+# Если у вас ошибки:
+# WARN[0000] The "LOCUST_WEB_PORT" variable is not set. Defaulting to a blank string. 
+# WARN[0000] The "LOCUST_WEB_PORT" variable is not set. Defaulting to a blank string. 
+# WARN[0000] The "LOCUST_WEB_PORT" variable is not set. Defaulting to a blank string. 
+# WARN[0000] The "IMAGE_NAME" variable is not set. Defaulting to a blank string. 
+# WARN[0000] The "DEMO_VERSION" variable is not set. Defaulting to a blank string. 
+# WARN[0000] The "LOAD_GENERATOR_DOCKERFILE" variable is not set. Defaulting to a blank string. 
+# WARN[0000] The "IMAGE_NAME" variable is not set. Defaulting to a blank string. 
+# WARN[0000] The "IMAGE_VERSION" variable is not set. Defaulting to a blank string. 
+# Значит вы попытались развернуть loadgen без .env файла. Общие переменные докерфайла и образы версий он все равно берет из .env файла. ИХ редактировать не нужно.
 
 networks:
   default:
-    # Подключаемся к сети основного демо-стека (создана в compose.yaml),
+    # Подключаемся к сети основного демо-стека (создана в students-demo.yaml),
     # чтобы locust видел frontend-proxy, otel-collector и flagd по именам.
+    # Если локуст поднят на ВМ2, вам нужно указать внешние адрес:порт ВМ1
     name: opentelemetry-demo
     driver: bridge
 
@@ -40,7 +51,7 @@ services:
     ports:
       # Пробрасываем веб-интерфейс Locust наружу.
       # Формат "хост:контейнер"; порт берется из LOCUST_WEB_PORT в .env.
-      - "${LOCUST_WEB_PORT}:${LOCUST_WEB_PORT}"
+      - "${LOCUST_WEB_PORT}:${LOCUST_WEB_PORT}" 
     environment:
       # Значения ниже взяты из .env (и .env.override, если бы там были
       # раскомментированы переменные) и выписаны явно — чтобы студент видел
